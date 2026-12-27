@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Coloring time</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gabarito:wght@500;800&display=swap" rel="stylesheet">
+<style>
+  /* --hold is the pencil in your hand; the whole room takes on its hue at a fixed lightness,
+     so ink text stays readable whatever the color. Registered so it can fade between colors. */
+  @property --hold { syntax: "<color>"; inherits: true; initial-value: #6cc3f2; }
+  :root {
+    --hold: #6cc3f2; --ink: #1c1a2b; --wood: #efcf9f;
+    --room: #bfe0f5; --key: #a9cfe8; --shade: #3d6a8559; --under: #e9f4fb;
+    --font: "Gabarito", "Trebuchet MS", system-ui, sans-serif;
+    transition: --hold .45s ease;
+  }
+  @supports (color: oklch(from red l c h)) {
+    :root {
+      --room: oklch(from var(--hold) .9 calc(c * .7) h);
+      --key: oklch(from var(--hold) .83 calc(c * .76) h);
+      --shade: oklch(from var(--hold) .42 calc(c * .7) h / .38);
+      --under: oklch(from var(--hold) .97 calc(c * .15) h);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; height: 100dvh; overflow: hidden; background: var(--room); color: var(--ink);
+    font: 500 1.0625rem/1.25 var(--font);
+    display: grid; grid-template: "title nav" auto "stage stage" minmax(0, 1fr) "tools tools" auto "pencils pencils" auto / minmax(0, 1fr) auto;
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; padding: 0; }
+  :is(button, .key):focus-visible, .key:focus-within { outline: 3px solid var(--ink); outline-offset: 3px; }
+
+  /* book title */
+  .book { grid-area: title; align-self: center; padding: .9rem 0 .4rem 1.1rem; min-width: 0; }
+  .book h1 { margin: 0; font-weight: 800; font-size: 1.35rem; line-height: 1.05; letter-spacing: -.01em; text-wrap: balance;
+             overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .book p { margin: .3rem 0 0; }
+  .book p:empty { display: none; }
+
+  /* buttons */
+  .key { display: inline-flex; align-items: center; justify-content: center; gap: .7rem; min-width: 3rem; height: 3rem;
+         border-radius: .9rem; background: var(--key); cursor: pointer; }
+  .key:active { transform: scale(.95); }
+  .key svg { width: 1.5rem; height: 1.5rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+  .key[aria-pressed="false"] .on, .key[aria-pressed="true"] .off { display: none; }
+  .key:disabled { background: none; opacity: .38; cursor: default; transform: none; }
+  .nav { grid-area: nav; align-self: center; display: flex; align-items: center; gap: .5rem; padding: .9rem 1.1rem .4rem .8rem; }
+  .nav[hidden] { display: none; }
+  .nav span { white-space: nowrap; min-width: 2.8rem; text-align: center; }
+  .nav i { display: none; font-style: normal; }
+  .tools { grid-area: tools; display: flex; justify-content: center; gap: .6rem; padding: .3rem 1rem .5rem; }
+  .tools .key { flex: 0 1 4rem; }
+  .tools .key b { display: none; font-weight: 500; }
+
+  /* the page, with the pages still to come underneath */
+  #stage { grid-area: stage; min-height: 0; display: grid; place-items: center; padding: .8rem 1.1rem 1.1rem; position: relative; }
+  #paperStack { filter: drop-shadow(0 1.1rem 1.4rem var(--shade)); }
+  #sheet { position: relative; background: #fff; border-radius: 4px; touch-action: none; }
+  #paperStack[data-under="1"] #sheet { box-shadow: 0 0 0 1px var(--shade), 7px 7px 0 var(--under); }
+  #paperStack[data-under="2"] #sheet { box-shadow: 0 0 0 1px var(--shade), 7px 7px 0 var(--under), 8px 8px 0 var(--shade), 14px 14px 0 var(--under); }
+  .clip { overflow: hidden; border-radius: inherit; }
+  #view { transform-origin: 0 0; will-change: transform; }
+  canvas { display: block; cursor: crosshair; }
+  #fit { position: absolute; top: .7rem; right: .7rem; }
+  #fit[hidden] { display: none; }
+  #status { position: absolute; margin: 0; padding: 0 1.5rem; max-width: 26rem; font-size: 1.25rem; text-align: center; text-wrap: balance; }
+  .busy :is(#paperStack, #undo, #clear, #save) { visibility: hidden; }
+
+  /* page turning */
+  .turn-out-left { animation: outL .22s ease-in forwards; }
+  .turn-out-right { animation: outR .22s ease-in forwards; }
+  .turn-in-left { animation: inL .28s ease-out; }
+  .turn-in-right { animation: inR .28s ease-out; }
+  @keyframes outL { to { transform: translateX(-30%) rotate(-4deg); opacity: 0; } }
+  @keyframes outR { to { transform: translateX(30%) rotate(4deg); opacity: 0; } }
+  @keyframes inL { from { transform: translateX(30%) rotate(4deg); opacity: 0; } }
+  @keyframes inR { from { transform: translateX(-30%) rotate(-4deg); opacity: 0; } }
+
+  /* pencils: two tiers standing at the bottom on phones, one row when there is width for it.
+     Each is one sideways drawing; upright pencils are the same drawing turned a quarter. */
+  #pencils { grid-area: pencils; display: grid; grid-template-columns: repeat(17, minmax(0, 1fr)); padding: .9rem .4rem 0; overflow: hidden; }
+  .pencil { grid-column: span 2; position: relative; height: 4.6rem; container-type: size; -webkit-tap-highlight-color: transparent; }
+  .pencil svg { position: absolute; top: 100%; left: 0; width: 9rem; height: 100cqw; padding: 2px 0; transform-origin: 0 0;
+                transform: rotate(-90deg) translateX(-4.9rem); translate: 0 calc(-1 * var(--out, 0rem)); transition: translate .22s cubic-bezier(.3, 1.5, .5, 1); }
+  .pencil[aria-pressed="true"] { --out: 1.1rem; }
+  .pencil:nth-child(n+9) { z-index: 1; }
+  .pencil:nth-child(9) { grid-column: 2 / span 2; } /* staggers the front tier */
+  .pencil:focus-visible { outline: none; }
+  .pencil:focus-visible svg { filter: drop-shadow(0 0 0 var(--ink)) drop-shadow(0 0 2px var(--ink)) drop-shadow(0 0 2px var(--ink)); }
+  .pencil text { font: 500 17px var(--font); text-anchor: end; stroke: none; display: none; }
+  @media (hover: hover) { .pencil:not([aria-pressed="true"]):hover { --out: .4rem; } }
+
+  @media (min-width: 40rem) and (orientation: portrait) {
+    #pencils { grid-template-columns: repeat(16, minmax(0, 1fr)); padding-inline: 1.5rem; }
+    .pencil, .pencil:nth-child(9) { grid-column: auto; height: 6.5rem; } .pencil svg { transform: rotate(-90deg) translateX(-3.6rem); }
+    .book h1 { font-size: 2rem; } .nav i { display: inline; } .nav span { min-width: 6rem; }
+  }
+
+  /* landscape: pencils come in from the left and point at the page, which gets the full height */
+  @media (orientation: landscape) {
+    body { grid-template: "pencils stage title" auto "pencils stage nav" auto "pencils stage tools" minmax(0, 1fr) / clamp(11rem, 15vw, 12.5rem) minmax(0, 1fr) clamp(13.5rem, 20vw, 17rem); }
+    #stage { padding: clamp(.6rem, 3vh, 1.75rem) clamp(1.5rem, 4vw, 3.5rem); }
+    .book { padding: clamp(.8rem, 4vh, 2.25rem) 1.5rem 0 0; }
+    .book h1 { font-size: clamp(1.3rem, 2.9vw, 2.75rem); line-height: 1; -webkit-line-clamp: 5; }
+    .nav { justify-content: flex-start; padding: clamp(.6rem, 2.5vh, 1.4rem) 0 0; }
+    .nav i { display: inline; } .nav span { min-width: 5.5rem; }
+    .tools { flex-direction: column; justify-content: flex-end; align-items: stretch; gap: .5rem; padding: 1rem 1.5rem clamp(.8rem, 3vh, 1.75rem) 0; }
+    .tools .key { flex: none; justify-content: flex-start; padding: 0 .9rem; }
+    .tools .key b { display: inline; }
+    #pencils { grid-template-columns: none; grid-template-rows: repeat(16, minmax(0, 2.9rem)); align-content: center; padding: .8rem 0; overflow: visible; }
+    .pencil, .pencil:nth-child(9) { grid-column: auto; height: auto; }
+    .pencil svg { top: 0; left: auto; right: 0; width: 20rem; height: 100cqh; transform: none; translate: calc(var(--out, 0rem) - 1.4rem) 0; }
+    .pencil[aria-pressed="true"] { --out: 2.2rem; }
+    .pencil text { display: block; }
+  }
+  @media (orientation: landscape) and (max-height: 36rem) { /* phone on its side */
+    #pencils { grid-template-rows: repeat(17, minmax(0, 1fr)); grid-auto-flow: column; grid-auto-columns: 1fr; }
+    .pencil { grid-row: span 2; } .pencil:nth-child(9) { grid-row: 2 / span 2; }
+    .pencil:nth-child(-n+8) { z-index: 1; } .pencil:nth-child(n+9) { z-index: 0; }
+    .pencil svg { width: 12rem; translate: calc(var(--out, 0rem) - .5rem) 0; }
+    .pencil[aria-pressed="true"] { --out: 1.2rem; }
+    .pencil text, .tools .key b { display: none; }
+    .tools { flex-flow: row wrap; justify-content: flex-start; align-content: flex-end; } .tools .key { padding: 0; justify-content: center; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body class="busy">
+<header class="book">
+  <h1 id="title">My coloring book</h1>
+  <p id="author"></p>
+</header>
+
+<nav class="nav" id="nav" aria-label="Pages" hidden>
+  <button class="key" id="prev" title="Previous page" aria-label="Previous page">
+    <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+  </button>
+  <span aria-live="polite"><i>Page </i><span id="pageLabel"></span></span>
+  <button class="key" id="next" title="Next page" aria-label="Next page">
+    <svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+  </button>
+</nav>
+
+<main id="stage">
+  <p id="status" role="status">Opening the book…</p>
+  <div id="paperStack">
+    <div id="sheet">
+      <div class="clip"><div id="view"><canvas id="c" role="img" aria-label="Coloring page. Tap an area to color it."></canvas></div></div>
+      <button class="key" id="fit" title="Show the whole page" aria-label="Show the whole page" hidden>
+        <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      </button>
+    </div>
+  </div>
+</main>
+
+<div class="tools" role="toolbar" aria-label="Tools">
+  <button class="key" id="undo" title="Undo" aria-label="Undo">
+    <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg><b>Undo</b>
+  </button>
+  <button class="key" id="clear" title="Start this page again" aria-label="Start again">
+    <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg><b>Start again</b>
+  </button>
+  <button class="key" id="save" title="Save this picture" aria-label="Save picture">
+    <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg><b>Save picture</b>
+  </button>
+  <button class="key" id="sound" title="Sound" aria-label="Sound" aria-pressed="true">
+    <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="on" d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/><path class="off" d="m16 9 6 6m0-6-6 6"/></svg><b>Sound</b>
+  </button>
+  <button class="key" id="open" title="Open a coloring page or PDF book" aria-label="Open a book">
+    <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><b>Open a book</b>
+  </button>
+  <input id="file" type="file" accept="image/*,application/pdf" hidden>
+</div>
+
+<div id="pencils" role="toolbar" aria-label="Pencils"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
