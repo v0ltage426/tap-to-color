@@ -1,58 +1,63 @@
 // Run: node fill.test.mjs
 import assert from 'node:assert/strict';
-import { wallMask, dilate, floodFill, undo, composite, compositeIdx, rleEncode, rleDecode, hex } from './fill.js';
+import { findAreas, fillArea, undo, composite, compositeIdx, rleEncode, rleDecode, hex } from './fill.js';
 
-function page(w, h, black) {
+// draw(x, y) returns the grey level of a pixel (0 black, 255 white)
+function page(w, h, draw) {
   const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
-  for (const [x, y] of black) rgba.fill(0, (y * w + x) * 4, (y * w + x) * 4 + 3);
+  for (let i = 0; i < w * h; i++) rgba.fill(draw(i % w, (i / w) | 0) ?? 255, i * 4, i * 4 + 3);
   return rgba;
 }
 const red = hex('#ff0000'), blue = hex('#0000ff');
 
-{ // 7x5 page split by a full black line at x=3, no gap closing
-  const w = 7, h = 5, rgba = page(w, h, [0, 1, 2, 3, 4].map(y => [3, y]));
-  const walls = wallMask(rgba), colors = new Uint32Array(w * h);
-  assert.equal(floodFill(walls, walls, colors, w, h, 3, 2, red), null, 'tapping a line does nothing');
-  const step = floodFill(walls, walls, colors, w, h, 0, 0, red);
-  assert.equal(step.idx.length, 15, 'left area is 3x5');
-  assert.equal(colors[6], 0, 'right area untouched (no wrap across row edge)');
-  assert.equal(floodFill(walls, walls, colors, w, h, 1, 1, red), null, 'same color twice is a no-op');
-  const step2 = floodFill(walls, walls, colors, w, h, 1, 1, blue);
-  undo(colors, step2);
+{ // a page split by a full black line
+  const w = 41, h = 20, rgba = page(w, h, (x) => (x === 20 ? 0 : 255));
+  const areas = findAreas(rgba, w, h), colors = new Uint32Array(w * h);
+  assert.ok(areas.every(Boolean), 'every pixel belongs to an area, lines included');
+  const step = fillArea(areas, colors, w, 0, 0, red);
+  assert.equal(colors[19], red, 'left side fills up to the line');
+  assert.equal(colors[21], 0, 'right side untouched');
+  assert.equal(fillArea(areas, colors, w, 1, 1, red), null, 'same color twice is a no-op');
+  assert.equal(fillArea(areas, colors, w, -1, 0, red), null, 'off the page is a no-op');
+  assert.equal(fillArea(areas, colors, w, 3, h, red), null, 'below the page is a no-op');
+  undo(colors, fillArea(areas, colors, w, 1, 1, blue));
   assert.equal(colors[0], red, 'undo restores previous color');
-  const out = new Uint8ClampedArray(rgba.length);
+  const out = new Uint8ClampedArray(rgba.length), px = (o, x) => [...o.slice(x * 4, x * 4 + 4)];
   composite(rgba, colors, out);
-  assert.deepEqual([...out.slice(0, 4)], [255, 0, 0, 255], 'red pixel');
-  assert.deepEqual([...out.slice(12, 16)], [0, 0, 0, 255], 'line stays black');
-  assert.deepEqual([...out.slice(24, 28)], [255, 255, 255, 255], 'uncolored stays white');
+  assert.deepEqual(px(out, 0), [255, 0, 0, 255], 'red pixel');
+  assert.deepEqual(px(out, 20), [0, 0, 0, 255], 'line stays black');
+  assert.deepEqual(px(out, 30), [255, 255, 255, 255], 'uncolored stays white');
   const out2 = new Uint8ClampedArray(rgba.length);
   compositeIdx(rgba, colors, out2, step.idx);
-  assert.deepEqual([...out2.slice(0, 4)], [255, 0, 0, 255], 'partial composite paints listed pixels');
+  assert.deepEqual(px(out2, 0), [255, 0, 0, 255], 'partial composite paints listed pixels');
 }
 
-{ // 21x9 page: vertical line at x=10 with a 2px gap at y=4..5
-  const w = 21, h = 9, line = [0, 1, 2, 3, 6, 7, 8].map(y => [10, y]);
-  const rgba = page(w, h, line), walls = wallMask(rgba);
-  const leaky = new Uint32Array(w * h);
-  floodFill(walls, walls, leaky, w, h, 0, 0, red);
-  assert.equal(leaky[w - 1], red, 'without gap closing the color leaks to the right side');
-
-  const closed = dilate(walls, w, h, 2), colors = new Uint32Array(w * h);
-  floodFill(walls, closed, colors, w, h, 0, 0, red, 2);
-  assert.equal(colors[w - 1], 0, 'with gap closing the right side stays uncolored');
-  assert.equal(colors[9], red, 'color grows back to touch the line');
-  floodFill(walls, closed, colors, w, h, w - 1, 0, blue, 2);
-  assert.equal(colors[11], blue, 'right side fills up to the line too');
-  assert.equal(colors.filter(c => c === 0).length, 7 + 2, 'only the line and the 2px gap itself stay uncolored');
+{ // a small break in a line does not leak, and a thin pale line still counts as a line
+  const w = 41, h = 30;
+  for (const [name, draw] of [['2px break', (x, y) => (x === 20 && y !== 14 && y !== 15 ? 0 : 255)], ['pale line', (x) => (x === 20 ? 200 : 255)]]) {
+    const areas = findAreas(page(w, h, draw), w, h);
+    assert.notEqual(areas[5 * w + 5], areas[5 * w + 35], `${name}: the two sides are separate areas`);
+  }
 }
 
-{ // tiny detail thinner than the gap closing still fills (falls back to real lines)
-  const w = 7, h = 7, ring = [];
-  for (let i = 1; i <= 5; i++) ring.push([i, 1], [i, 5], [1, i], [5, i]);
-  const rgba = page(w, h, ring), walls = wallMask(rgba), closed = dilate(walls, w, h, 2);
+{ // disco ball: grey tiles with white gaps between them and no outline
+  const w = 600, h = 500, mid = 250, r = 80, from = (x, y) => Math.hypot(x - mid, y - mid);
+  const shades = [20, 170, 243, 90, 200];
+  const tile = (x, y) => from(x, y) < r && x % 12 > 1 && y % 12 > 1;
+  const areas = findAreas(page(w, h, (x, y) => (tile(x, y) ? shades[(((x / 12) | 0) + 2 * ((y / 12) | 0)) % 5] : 255)), w, h);
   const colors = new Uint32Array(w * h);
-  const step = floodFill(walls, closed, colors, w, h, 3, 3, red, 2);
-  assert.equal(step.idx.length, 9, '3x3 inside of a small box fills exactly');
+  fillArea(areas, colors, w, 5, 5, blue);
+  let leaked = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (from(x, y) < r - 12 && colors[y * w + x]) leaked++;
+  assert.equal(leaked, 0, 'coloring the background leaves the ball alone');
+  fillArea(areas, colors, w, mid, mid, red);
+  const ball = colors.filter((c) => c === red).length / (Math.PI * r ** 2);
+  assert.ok(ball > 0.85 && ball < 1.1, `one tap colors the whole ball, not one tile (${ball.toFixed(2)})`);
+}
+
+{ // a small closed detail is its own area
+  const w = 60, h = 60, areas = findAreas(page(w, h, (x, y) => (Math.max(Math.abs(x - 30), Math.abs(y - 30)) === 5 ? 0 : 255)), w, h);
+  assert.notEqual(areas[30 * w + 30], areas[0]);
 }
 
 { // run-length save round trip

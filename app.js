@@ -1,4 +1,4 @@
-import { wallMask, dilate, floodFill, undo, composite, compositeIdx, rleEncode, rleDecode, hex } from './fill.js';
+import { findAreas, fillArea, undo, composite, compositeIdx, rleEncode, rleDecode, hex } from './fill.js';
 
 const PENCILS = [
   ['Red', '#e63e44'], ['Orange', '#fa8440'], ['Yellow', '#ffcf3f'], ['Lime', '#a9d24b'],
@@ -8,7 +8,6 @@ const PENCILS = [
 ];
 const FIRST = 6; // sky blue
 const MAX_SIDE = 1600; // shortcut: caps resolution for phone speed; raise for print-quality exports
-const GAP = 2;         // closes breaks in lines up to ~4px at MAX_SIDE
 const MAX_ZOOM = 6;
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const $ = (id) => document.getElementById(id);
@@ -16,7 +15,7 @@ const canvas = $('c'), ctx = canvas.getContext('2d', { willReadFrequently: true 
 
 // ---------- state ----------
 let book = { key: '', title: '', pages: [] }; // pages: () => Promise<drawable>
-let pageNo = 0, page, walls, closed, colors, img, steps = [], current = hex(PENCILS[FIRST][1]);
+let pageNo = 0, page, areas, colors, img, steps = [], current = hex(PENCILS[FIRST][1]);
 let soundOn = localStorage.getItem('ttc-sound') !== 'off';
 
 // ---------- pencils ----------
@@ -88,8 +87,7 @@ async function showPage(n, dir = 0) {
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); // transparent PNGs -> white paper
   ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
   page = ctx.getImageData(0, 0, canvas.width, canvas.height).data.slice();
-  walls = wallMask(page);
-  closed = dilate(walls, canvas.width, canvas.height, GAP);
+  areas = findAreas(page, canvas.width, canvas.height);
   const saved = await store('readonly', s => s.get(pageKey())).catch(() => null);
   colors = saved ? rleDecode(new Uint32Array(saved), canvas.width * canvas.height) : new Uint32Array(canvas.width * canvas.height);
   img = ctx.createImageData(canvas.width, canvas.height);
@@ -163,7 +161,7 @@ addEventListener('keydown', (e) => {
 function updateButtons() { $('undo').disabled = steps.length === 0; }
 
 function fillAt(x, y) {
-  const step = floodFill(walls, closed, colors, canvas.width, canvas.height, x, y, current, 2 * GAP);
+  const step = fillArea(areas, colors, canvas.width, x, y, current);
   if (!step) return;
   steps.push(step); if (steps.length > 50) steps.shift();
   updateButtons(); pop(); saveSoon();
